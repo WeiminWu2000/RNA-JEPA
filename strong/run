@@ -1,0 +1,36 @@
+#!/usr/bin/env bash
+set -euo pipefail
+cd "$(dirname "$0")/.."
+if [[ -n "${RNA_ENV:-}" ]]; then export PATH="$RNA_ENV/bin:$PATH"; fi
+export PYTHONPATH="$PWD/vendor:$PWD${PYTHONPATH:+:$PYTHONPATH}"
+export OMP_NUM_THREADS=2 USE_TF=0 PYTEST_DISABLE_PLUGIN_AUTOLOAD=1
+case "${1:-all}" in
+download) bash strong/setup.sh && bash strong/download.sh && python -m strong.benchmark ;;
+check) python -m strong.check && ./run smoke ;;
+reference) if [[ ! -s strong/reference_validation.json ]];then python -u -m strong.reference validation; fi ;;
+templates) if [[ ! -s strong/raw/test.templates.npz ]];then python -u -m strong.templates; fi ;;
+cache) if [[ ! -s strong/cache/test.json ]];then python -u -m strong.features; fi ;;
+probe) python -u -m strong.probe ;;
+context) for stage in context-maps context-train context-select context-test context-audit ablation ablation-audit single single-audit context-demo; do ./strong/run "$stage"; done ;;
+context-maps) python -u -m strong.context_maps ;;
+context-pilot) python -u -m strong.contextual pilot ;;
+context-train) python -u -m strong.contextual ;;
+context-select) python -m strong.context_score select ;;
+context-test) python -m strong.context_score test ;;
+context-audit) python -m strong.audit context ;;
+ablation) python -u -m strong.ablation validation && python -u -m strong.ablation test ;;
+ablation-audit) python -m strong.audit ablation ;;
+single) python -u -m strong.ablation validation single && python -u -m strong.ablation test single ;;
+single-audit) python -m strong.audit ablation single ;;
+context-demo) LD_LIBRARY_PATH="$PWD/vendor/lib:${LD_LIBRARY_PATH:-}" python -m strong.demo ;;
+pilot) python -u -m strong.train pilot ;;
+train) python -u -m strong.train ;;
+audit) python -m strong.audit ;;
+select) python -m strong.evaluate select ;;
+test)
+  python -m strong.evaluate select
+  if [[ ! -s strong/reference_test.json ]];then python -u -m strong.reference test; fi
+  python -m strong.evaluate test ;;
+all) for stage in download check reference templates cache probe train test audit; do ./strong/run "$stage"; done ;;
+*) exit 2 ;;
+esac

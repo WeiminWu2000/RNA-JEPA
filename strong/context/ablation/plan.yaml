@@ -1,0 +1,5 @@
+question: Does the masked context objective improve robustness when no annotated templates are available at inference?
+scope: Secondary mechanistic ablation following the nearly tied primary test result. Both arms trained with templates. The masked branch had none. Do not infer template-free training or a primary improvement.
+fixed: Use all six original checkpoints selected with templates. Zero all four template channels at inference for both arms, preserving all other inputs.
+calibration: Report both the original fixed thresholds and validation-only recalibration on the same grid. Recalibrated exact is the main ablation comparison. Use the same paired bootstrap by molecule across all three seeds.
+reporting: Report all differences without filtering by sign. No test-set tuning.

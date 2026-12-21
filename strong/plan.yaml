@@ -1,0 +1,19 @@
+question: Can a masked latent objective improve the same strong trainable model and stay close to GB.RNA on bpRNA-TS0?
+comparison: Use full TR0, VL0 and TS0 supplied by GenBio. Original 1159 exact test subset reported separately. Earlier follow-ups used that subset, so this is exploratory.
+reference: Official GenBio bpRNA-finetuned GB.RNA 1.6B checkpoint only for external comparison, never an input to either arm.
+criterion: Predeclare near as no more than 2.0 F1 points behind the published 78.3 flexible score and the locally reproduced GB.RNA exact full TS0 score. Report measured deltas over paired control whether positive or negative.
+primary: Full TS0 per-molecule exact pair F1 averaged equally over sequences then seeds. All reference pairs. Both empty gives 1. Greedy, min gap 4, no nucleotide filter. Original short subset is secondary.
+external: In addition report GenBio canonical AU GC GU and one-end +/-1 tolerance on full TS0. Its official checkpoint uses its stored threshold. Both new arms use validation-only thresholds.
+validation: Each epoch maximize exact VL0 F1 on 0.01 to 0.09 by .01 then 0.10 to 0.90 by .05, earlier epoch then higher threshold. At this epoch calibrate flexible threshold on VL0 for each run. No TS0 selection.
+controls: Same frozen pretraining-only GB.RNA, one independently initialized stem head per seed, matched orders, dropout streams, optimizer and inference. Train-only templates from top 12 alignments among 32 kmer TF-IDF candidates excluding identical sequences. Training-only attention head screen over every 28th length-sorted TR0 record.
+architecture: Centered 2048-dimensional embeddings, two width-128 pre-norm Transformer blocks. Sixteen bilinear interactions plus outer, distance, nucleotide, template and 24 frozen attention channels. Four residual 2D convolution blocks, symmetric logits. Extra predictor 128-256-2048 in C.
+loss: Per molecule upper-triangle positive-weight-12 BCE plus 0.04 times paired-endpoint partner cross entropy. C adds cosine distance to centered clean teacher targets on 20 percent hidden positions. Also predict the clean frozen attention distribution from each masked position to visible positions via KL with relative weight 0.25. Two fixed views alternate. Masked-only prediction uses bilinear attention to visible sites. Ramp up over three epochs then cosine to zero by epoch ten.
+seeds: [42,17,73]
+epochs: 12
+aux: 0.2
+lr: 0.0004
+decay: 0.01
+warmup: 0.05
+micro_pixels: 480000
+optimizer: AdamW, clip 1, cosine after warmup, length-batched up to 32 examples, microbatch accumulation weighted by count. BF16 with FP32 losses.
+development: The historical pilot used seed 42. Fresh reproductions run all paired seeds. Preserve validation history of discarded candidates. Freeze all choices before follow-up TS0 evaluation. Bootstrap 2000 paired resamples of molecule IDs using seed 42 on seed-averaged differences.

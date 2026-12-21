@@ -1,0 +1,14 @@
+--extra-index-url https://download.pytorch.org/whl/cu118
+torch==2.7.1+cu118
+torchvision==0.22.1+cu118
+numpy==2.0.2
+pyarrow==19.0.1
+PyYAML==6.0.2
+rna-fm==0.2.2
+ptflops==0.7.4
+pandas==2.3.0
+scikit-learn==1.7.1
+tqdm==4.67.1
+pillow==11.1.0
+pytest==8.3.5
+playwright==1.60.0

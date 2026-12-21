@@ -1,0 +1,30 @@
+#!/usr/bin/env bash
+set -euo pipefail
+cd "$(dirname "$0")"
+if [[ -n "${RNA_ENV:-}" ]]; then export PATH="$RNA_ENV/bin:$PATH"; fi
+export PYTHONPATH="$PWD/vendor:$PWD${PYTHONPATH:+:$PYTHONPATH}"
+export OMP_NUM_THREADS=2
+export LD_LIBRARY_PATH="$PWD/vendor/lib:${LD_LIBRARY_PATH:-}"
+export PYTEST_DISABLE_PLUGIN_AUTOLOAD=1
+mkdir -p results demo cache
+case "${1:-all}" in
+reproduce) ./run download && ./strong/run all && ./strong/run context ;;
+verify) python docs/verify.py ;;
+smoke) python -m pytest -q tests ;;
+audit) python -m tests.audit_cache ;;
+diagnose) python -m rna_jepa.diagnose ;;
+revise) python -u -m rna_jepa.revise ;;
+ablate) python -m rna_jepa.ablate ;;
+followup) python -m rna_jepa.followup evaluate ;;
+revised-demo) python -m rna_jepa.render --followup ;;
+revision) for stage in diagnose revise ablate followup revised-demo; do "$0" "$stage"; done ;;
+download) bash download.sh && python -m rna_jepa.data ;;
+cache)
+  if [[ ! -f cache/index.json ]]; then python -u -m rna_jepa.cache |& tee -a cache.log; fi
+  if [[ ! -f cache/probe.pt ]]; then python -m rna_jepa.diagnostic |& tee -a diagnostic.log; fi ;;
+train) python -u -m rna_jepa.train |& tee -a train.log ;;
+select|evaluate) python -m rna_jepa.evaluate "$1" ;;
+render) python -m rna_jepa.render ;;
+all) for stage in download smoke cache train select evaluate render; do "$0" "$stage"; done ;;
+*) exit 2 ;;
+esac

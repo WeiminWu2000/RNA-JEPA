@@ -1,0 +1,9 @@
+base: protocol.yaml
+development: train and validation only. Seed 42 screen then seeds 17 and 73 for replication. Keep every completed comparison.
+selection: rank variants by three-seed validation macro F1. Require mean above original B and paired improvement over revised no-aux control before follow-up evaluation. Prior TS0 scores are public within this experiment, so follow-up is exploratory.
+unchanged: splits, feature caches, pair head parameters, initialization, order, optimizer, update count, validation schedule and greedy decoder
+shared: Both arms subtract the within-molecule mean of fixed-normalized features before learned LayerNorm. Average neighboring anti-diagonal logits with weights 0.25, 0.5, 0.25 renormalized on eligible pairs to exploit stacked stems.
+B: shared changes, no auxiliary objective
+C: Predict centered normalized clean features at hidden sites from masked context plus contact-weighted visible states. Shared symmetric scores weight visible values. Independent normalization per view. No annotations in auxiliary loss.
+aux_weight: 0.05
+aux_schedule: linear ramp to epoch 3 then cosine to zero by epoch 10

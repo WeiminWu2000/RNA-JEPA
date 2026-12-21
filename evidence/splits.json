@@ -1,0 +1,28 @@
+{
+  "train": {
+    "n": 10814,
+    "sha": "c7b4bdb728a68f6ca672ae2f52ef43807bd540b210c8cad292203e494183ce13",
+    "short": 9679,
+    "same_seq": 9679,
+    "same_labels": 9679,
+    "max_len": 498
+  },
+  "validation": {
+    "n": 1300,
+    "sha": "e54ea88d95ce776eaed100ac43d0df87ffc42141fac65cab9d1d6c185fbafe9c",
+    "short": 1179,
+    "same_seq": 1179,
+    "same_labels": 1179,
+    "max_len": 497
+  },
+  "test": {
+    "n": 1305,
+    "sha": "4fcd0102817ed65b324faf97fa938ac786790885cd8d9be6fb037f508f227dce",
+    "short": 1159,
+    "same_seq": 1159,
+    "same_labels": 1159,
+    "max_len": 499
+  },
+  "train_eval_intersection": 0,
+  "valid_test_intersection": 0
+}

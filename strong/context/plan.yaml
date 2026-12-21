@@ -1,0 +1,8 @@
+question: Does predicting clean contact context from masked sequences help the full shared pair model?
+status: Exploratory. The earlier full TS0 results are known. No tuning on TS0.
+control: Reuse all three locked strong B models without modifying them. Same order, initialization, updates, loss, optimizer, selection and decoder. Only C has the auxiliary objective.
+mask: Use both pre-encoder masked views in alternation. Replace masked nucleotide codes with N and remove all alignment templates on the masked branch. Recompute attention directly from masked tokens.
+target: Predict the centered frozen representation at hidden sites and the partner context for every real site. The latter pools unit-normalized frozen embeddings using detached clean pair logits and an unpaired option. Both views score partners through the full shared network. The student sees only masked states.
+loss: Mean squared Euclidean context error plus 0.25 times mean hidden-site cosine distance. Null logit 2.0. Same ramp and decay as before.
+aux: 0.12
+selection: The historical run required a positive mean validation difference. Fresh reproductions lock the same validation-selected checkpoints regardless of direction. Use the previously specified grid and both metrics. Report all signs, including failures. Interpret the 95% paired bootstrap conditional on these models and prior TS0 use.

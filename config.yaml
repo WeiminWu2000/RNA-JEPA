@@ -1,0 +1,21 @@
+seeds: [17, 42, 73]
+arms: [B, C]
+epochs: 12
+batch: 32
+lr: 0.0003
+weight_decay: 0.01
+warmup: 0.05
+clip: 1.0
+auxiliary_weight: 0.2
+filters: Uppercase T to U, ACGU only, length 40 through 256, balanced independent bracket and letter tiers, stable lexical ID deduplication, test then validation then train priority.
+teacher: RNA-FM 0.2.2 frozen layer 12, clean and two independently encoded train views, eval no_grad FP16 storage FP32 adapter inputs.
+masks: SHA256 JSON [ID,view] seeds Python Random. Draw separated uniform 6–12 nt spans to round(0.2 L), trim final, retry collisions. Alternate 0 then 1. Independent diagnostic masks on 32 training molecules.
+architecture: Learnable layer norm and linear D to 128, fixed sinusoidal positions, two pre-norm GELU transformer layers with 4 heads, FFN 256, dropout 0.1, padding mask. Independent linear Q K rank 64, symmetric sum divided by 16 and floor(log2 distance) bias.
+loss: BCE logits on upper triangle distance >=4 averaged per molecule then batch. C adds masked position mean cosine distance to detached fixed layer norm clean teacher per molecule via shared adapter and 128-256-D GELU predictor.
+optimization: AdamW, length sorted buckets of 256 shuffled within bucket then shuffle batches, keep remainder. Linear warmup then cosine. Independent minibatch, mask and auxiliary random streams. FP32.
+decoder: Sigmoid descending with i then j ties, separation >=4, both unpaired, threshold inclusive, crossings allowed, no nucleotide restriction.
+selection: Max validation macro F1 every epoch across 0.10 to 0.90 by 0.05, ties earlier epoch then higher threshold. Lock all six before test.
+endpoint: Test molecule mean exact pair F1 including all references, both empty 1, precision and recall zero on undefined. Paired C minus B percentage points, equal seed weights.
+resources: One shared GPU, target 16–24 GB, 48 h. Data by 4 h, cache by 12 h, train by 30 h. If projected over before training switch both arms to one view and first 4000 by ID hash, then seed 42 only if needed, never shrink evaluation.
+gallery: Seed 42, lexical first 70–120 nt with reference gap >=30, then stable qualifying IDs up to 12. Nearest length to 95 fallback.
+deviations: Official CUHK download returned 403. Used author-linked Hugging Face mirror with LFS SHA256 verification. Shared A100 80 GB, scratch filesystem.
