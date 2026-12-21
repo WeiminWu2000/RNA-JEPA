@@ -12,7 +12,11 @@ args.add_argument("--demo", type=Path)
 args.add_argument("--output", type=Path, default=root / "article.html")
 opts = args.parse_args()
 body = MarkdownIt().enable("table").render((root / "blog.md").read_text())
-for filename, mime in (("method.png", "png"), ("effect.svg", "svg+xml")):
+for filename, mime in (
+    ("method.png", "png"),
+    ("effect.svg", "svg+xml"),
+    ("baselines.svg", "svg+xml"),
+):
     data = base64.b64encode((root / "docs" / filename).read_bytes()).decode()
     body = body.replace("docs/" + filename, "data:image/" + mime + ";base64," + data)
 body = body.replace("<table>", '<div class="table" tabindex="0"><table>').replace(

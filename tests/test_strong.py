@@ -105,3 +105,14 @@ def test_context_prediction():
     assert not torch.allclose(target, target2)
     torch.testing.assert_close(pred, pred2)
     torch.testing.assert_close(context, context2)
+
+
+def test_best_template_transfer():
+    from strong.baselines import transfer
+
+    # A lower-ranked template contributes the third pair only.
+    pairs = [[0, 7, 0.9, 0.2, 0.7, 1], [1, 6, 0.9, 0.1, 1, 1], [2, 8, 0.7, 0.1, 1, 0]]
+    exact, flexible = transfer(pairs, "AAAAAAAUU")
+    assert exact == [(0, 7), (1, 6)]
+    assert flexible == [(0, 7)]
+    assert transfer([], "ACGU") == ([], [])

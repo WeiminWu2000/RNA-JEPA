@@ -4,19 +4,17 @@ The first base of a 120-letter RNA is a U. Its partner is an A at position 119. 
 
 A model can find that pair by consulting similar RNAs whose structures we already know. What happens when we take those examples away?
 
-We trained two models to predict which bases pair. One also practiced predicting hidden parts of an RNA from the surrounding sequence. **With up to twelve structural templates, the two models tied. With just one template, the model that practiced on masked RNA gained half an F1 point.**
+**With one template, RNA-JEPA scored 79.30% exact F1.** That beat the public GB.RNA checkpoint by 3.54 points. To find out how much the masked training task contributed, we trained the same network without it. The gap narrowed to 0.49 points.
 
 ## What the model could see
 
-A template is a training molecule aligned to the query. If two bases pair in that molecule, the alignment suggests where a pair might sit in the query. We searched the training split alone and skipped identical sequences. Several templates can support the same pair or disagree about it.
+A template is a training RNA aligned to the query. Its known pairs suggest where bases might meet in the new molecule. We excluded identical sequences.
 
 Both models used [GB.RNA](https://huggingface.co/genbio-ai/GB.RNA-1.6B) to represent each base in context. We kept that encoder frozen. A trainable network combined its outputs with the alignment evidence to score possible pairs.
 
 ![The clean pass receives template evidence at the pair model. The extra masked pass predicts vectors without templates.](docs/method.png)
 
-The second model also made a training pass with roughly one fifth of its bases hidden in short stretches. We masked the letters before encoding and removed every template from this pass. The network tried to predict two things from the remaining evidence. What would the clean encoder have seen at each missing position? And what would a likely partner look like?
-
-For the second target, we averaged the vectors of possible partners, giving more weight to those the clean model scored highly. This is the JEPA idea in this experiment. The prediction targets are vectors that describe each base in context.
+RNA-JEPA added a training pass that hid a fifth of the bases before encoding and removed all templates. The network predicted a vector for each hidden base and a second vector describing its likely partner. We built the partner target by averaging clean embeddings, weighting candidates by their pairing scores.
 
 ## The tie came first
 
@@ -32,12 +30,20 @@ The first row was the main test. After seeing the tie, we tried removing every t
 
 ![Paired exact F1 differences and 95% bootstrap intervals for all three template settings.](docs/effect.svg)
 
-With one template, all three seeds improved. The 95% interval was +0.21 to +0.81 points when we resampled molecules while holding the trained models fixed. Keeping the original thresholds also favored JEPA.
+With one template, the 95% interval was +0.21 to +0.81 points when we resampled molecules while holding the trained models fixed. Keeping the original thresholds also favored JEPA.
+
+## Could we just copy the closest match?
+
+We took the same single alignment and copied its annotated pairs directly. We also ran the public [GB.RNA checkpoint](https://huggingface.co/genbio-ai/GB.RNA-1.6B-bpRNA_secondary_structure_prediction), which predicts pairs without our template library. All four systems faced the same molecules and scoring rules.
+
+![Exact F1 on TS0 for direct transfer, GB.RNA, supervised training and RNA-JEPA.](docs/baselines.svg)
+
+Copying alone scored 69.57%. GB.RNA reached 75.76%. Our supervised network already reached 78.80%, so most of the advantage over GB.RNA was present before we added masked prediction. RNA-JEPA improved on that supervised baseline in all three runs.
 
 Remember U1 and A119? Both models found that pair in every setting for seed 42. With one template, both recovered all 40 pairs of this RNA, `bpRNA_CRW_15573`, without an extra prediction. An average advantage can disappear on an individual molecule.
 
 ## What the gain means
 
-The larger gain came where both models struggled most. Even the best score without templates fell well below ordinary supervision with templates. The evidence suggests that masked training softened the cost of losing structural information.
+Masked prediction helped most when templates disappeared. Still, ordinary supervision with twelve templates outperformed RNA-JEPA with one.
 
 The two follow-up comparisons were exploratory. We reused the test set, and related RNAs can occur across splits. The extra training also bundled more computation with masking and template removal. A fresh family-separated test with an equal-compute control would help tell us how much credit belongs to the prediction target itself.

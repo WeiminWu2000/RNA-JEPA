@@ -11,7 +11,7 @@ reference) if [[ ! -s strong/reference_validation.json ]];then python -u -m stro
 templates) if [[ ! -s strong/raw/test.templates.npz ]];then python -u -m strong.templates; fi ;;
 cache) if [[ ! -s strong/cache/test.json ]];then python -u -m strong.features; fi ;;
 probe) python -u -m strong.probe ;;
-context) for stage in context-maps context-train context-select context-test context-audit ablation ablation-audit single single-audit context-demo; do ./strong/run "$stage"; done ;;
+context) for stage in context-maps context-train context-select context-test context-audit ablation ablation-audit single single-audit baselines context-demo; do ./strong/run "$stage"; done ;;
 context-maps) python -u -m strong.context_maps ;;
 context-pilot) python -u -m strong.contextual pilot ;;
 context-train) python -u -m strong.contextual ;;
@@ -22,6 +22,7 @@ ablation) python -u -m strong.ablation validation && python -u -m strong.ablatio
 ablation-audit) python -m strong.audit ablation ;;
 single) python -u -m strong.ablation validation single && python -u -m strong.ablation test single ;;
 single-audit) python -m strong.audit ablation single ;;
+baselines) python -m strong.baselines ;;
 context-demo) LD_LIBRARY_PATH="$PWD/vendor/lib:${LD_LIBRARY_PATH:-}" python -m strong.demo ;;
 pilot) python -u -m strong.train pilot ;;
 train) python -u -m strong.train ;;

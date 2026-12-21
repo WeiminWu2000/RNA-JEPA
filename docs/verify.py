@@ -120,14 +120,104 @@ def chart(rows):
     return "\n".join(svg + ["</g></svg>", ""])
 
 
+def baseline_chart():
+    data = read("baselines")
+    single = read("single")
+    assert data["n"] == 1305 and data["test_sha"] == read("splits")["test"]["sha"]
+    labels = {
+        "transfer": "Direct template transfer",
+        "gb_rna": "GB.RNA-1.6B checkpoint",
+        "B": "Matched supervised model",
+        "C": "RNA-JEPA (one template)",
+    }
+    docs = (ROOT / "README.md").read_text().splitlines()
+    article = (ROOT / "blog.md").read_text()
+    for i, metric in enumerate(("exact", "flexible")):
+        results = data["metrics"][metric]
+        ref = single["reference"]
+        assert math.isclose(
+            results["gb_rna"]["f1"], ref["full_flexible"] if i else ref["full_exact"][0]
+        )
+        for arm in ("B", "C"):
+            assert math.isclose(
+                results[arm]["f1"], single["calibrated"]["means"][arm][i]
+            )
+        assert all(
+            math.isclose(a, b)
+            for a, b in zip(
+                results["B"]["ci95"],
+                single["calibrated"][metric]["conditional_CI"],
+                strict=True,
+            )
+        )
+        for name, label in labels.items():
+            row = next(line for line in docs if line.startswith("| " + label + " |"))
+            r = results[name]
+            assert math.isclose(
+                (results["C"]["f1"] - r["f1"]) * 100, r["gain_points"], abs_tol=1e-10
+            )
+            score = f"{100 * r['f1']:.2f}%"
+            assert row.split("|")[2 + i].strip() == score
+            if not i:
+                assert score in article
+                if name != "C":
+                    assert all(number(t) in row for t in [r["gain_points"], *r["ci95"]])
+    exact = data["metrics"]["exact"]
+    svg = [
+        '<svg xmlns="http://www.w3.org/2000/svg" width="1600" height="850" viewBox="0 0 1600 850" role="img" aria-labelledby="title desc">',
+        '<title id="title">Exact pair F1 on 1,305 TS0 molecules</title>',
+        '<desc id="desc">Single-template RNA-JEPA scores 79.30%, compared with 78.80% for matched supervision, 75.76% for GB.RNA and 69.57% for direct transfer.</desc>',
+        '<rect width="1600" height="850" rx="24" fill="#f4f7f3"/>',
+        '<g font-family="DejaVu Sans, sans-serif" fill="#153d3c">',
+    ]
+
+    def text(x, y, t, size, weight=400, color="#153d3c", anchor="start"):
+        svg.append(
+            f'<text x="{x}" y="{y}" font-size="{size}" font-weight="{weight}" fill="{color}" text-anchor="{anchor}">{t}</text>'
+        )
+
+    text(75, 83, "RNA-JEPA    /    bpRNA-TS0     •     1,305 RNAs", 26, 700, "#006f65")
+    text(72, 161, "How does RNA-JEPA compare?", 60, 700)
+    text(
+        75,
+        219,
+        "Exact pair F1   /   One template for retrieval models, none for GB.RNA",
+        33,
+    )
+
+    def pos(v):
+        return 570 + (v - 68) * 62
+
+    for tick in range(68, 81, 2):
+        x = pos(tick)
+        svg.append(f'<path d="M{x} 295 V677" stroke="#ccd8d5" stroke-width="2"/>')
+        text(x, 721, str(tick) + "%", 25, 400, "#526c68", "middle")
+    for i, key in enumerate(("C", "B", "gb_rna", "transfer")):
+        y = 344 + 96 * i
+        v = exact[key]["f1"] * 100
+        color = "#006f65" if not i else "#465675"
+        text(75, y + 10, labels[key], 31, 700 if not i else 400, color)
+        svg.append(f'<circle cx="{pos(v)}" cy="{y}" r="15" fill="{color}"/>')
+        text(1520, y + 11, f"{v:.2f}%", 36, 700, color, "end")
+    text(
+        75,
+        800,
+        "The two matched models use the same alignment. Only RNA-JEPA adds masked training.",
+        28,
+    )
+    return "\n".join(svg + ["</g></svg>", ""])
+
+
 if __name__ == "__main__":
-    out = ROOT / "docs/effect.svg"
-    if "--write" in sys.argv:
-        out.touch()
-    result = chart(check())
-    if "--write" in sys.argv:
-        out.write_text(result)
-    assert out.read_text() == result, "Rebuild with python docs/verify.py --write"
+    for filename, build in [
+        ("baselines.svg", baseline_chart),
+        ("effect.svg", lambda: chart(check())),
+    ]:
+        out = ROOT / "docs" / filename
+        result = build()
+        if "--write" in sys.argv:
+            out.write_text(result)
+        assert out.read_text() == result, "Rebuild with python docs/verify.py --write"
     print(
-        "Verified three paired comparisons, both metrics, article tables, links and SVG."
+        "Verified four systems, three template settings, both metrics, tables, links and plots."
     )
