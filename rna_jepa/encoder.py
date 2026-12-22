@@ -107,4 +107,4 @@ def reference_weights():
         if k.startswith("adapter.")
     }
     assert len(enc) == 579 and len(head) == 10, (len(enc), len(head))
-    return enc, head, float(state["threshold"])
+    return enc, head

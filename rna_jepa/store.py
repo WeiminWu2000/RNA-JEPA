@@ -1,65 +1,94 @@
-import random
+"""Length-bucketed immutable tensors backed by the frozen feature cache."""
+
 import numpy as np
 import torch
-from .data import read, digest
-from .cache import batches, key
+from .features import blocks, BASE, CACHE
+from .benchmark import ROOT, RAW, rows_for
+from rna_jepa.data import digest, read
 
 
-class Store:
+def batch_input(group, data, att, views, pairs):
+    n = data[0].size(1)
+    count = len(group)
+    code = torch.zeros(count, n, dtype=torch.uint8)
+    y = torch.zeros(count, n, n, dtype=torch.bool)
+    tm = torch.zeros(count, n, n, 4, dtype=torch.uint8)
+    idx = torch.full((count, 2, round(n * 0.2)), -1, dtype=torch.long)
+    for k, (r, v, a) in enumerate(zip(group, views, pairs, strict=True)):
+        s = r["s"]
+        code[k, : len(s)] = torch.tensor(["-ACGUN".index(c) for c in s])
+        if r["p"]:
+            i, j = zip(*r["p"])
+            y[k, list(i), list(j)] = True
+        for view, p in enumerate(v):
+            idx[k, view, : len(p)] = torch.tensor(p)
+        if len(a):
+            i, j = a[:, :2].astype(np.int64).T
+            tm[k, i, j] = torch.from_numpy(np.rint(255 * a[:, 2:]).astype("uint8"))
+            tm[k, j, i] = tm[k, i, j]
+    assert data[0].shape == (count, n, 2048) and att.shape == (count, 24, n, n)
+    return dict(
+        clean=data[0],
+        att=att,
+        template=tm,
+        code=code,
+        y=y,
+        idx=idx,
+        **{f"mask{i}": h for i, h in enumerate(data[1:])},
+    )
+
+
+class Dataset:
     def __init__(self, split):
-        index = read("cache/index.json")
-        m = read("manifest.json")
-        assert index["manifest"] == digest(m)
-        chunks = []
-        self.rows = []
-        views = []
-        for rows, f in zip(batches(split), index["splits"][split], strict=True):
-            arrays, v = torch.load("cache/" + f, weights_only=True)
-            assert f == key(m["checkpoint"], rows, v) + ".pt"
-            self.rows += rows
-            chunks.append(arrays)
-            views += v
-        self.features = [torch.cat(x).cuda() for x in zip(*chunks)]
-        self.dim = self.features[0].shape[-1]
-        self.length = np.array([len(r["s"]) for r in self.rows])
-        self.lens = torch.tensor(self.length, device="cuda")
-        self.start = self.lens.cumsum(0) - self.lens
-        self.pos = torch.arange(256, device="cuda")
-        if split == "train":
-            ix = np.full((len(views), 2, 52), -1, dtype=np.int64)
-            y = np.zeros((len(views), 256, 256), dtype=bool)
-            for k, (r, v) in enumerate(zip(self.rows, views)):
-                for i, j in r["p"]:
-                    y[k, i, j] = True
-                for a, p in enumerate(v):
-                    ix[k, a, : len(p)] = p
-            self.ix = torch.from_numpy(ix).cuda()
-            self.y = torch.from_numpy(y).cuda()
-
-    def order(self, seed=None, epoch=0):
-        rng = random.Random(digest(["batch", seed, epoch]))
-        groups = []
-        for start in range(0, len(self.rows), 256):
-            ids = list(range(start, min(start + 256, len(self.rows))))
-            if seed is not None:
-                rng.shuffle(ids)
-            groups.extend(ids[i : i + 32] for i in range(0, len(ids), 32))
-        if seed is not None:
-            rng.shuffle(groups)
-        return groups
-
-    def batch(self, ids, view=None):
-        n = int(self.length[ids].max())
-        b = torch.tensor(ids, device="cuda")
-        p = self.pos[:n]
-        pad = p >= self.lens[b, None]
-        index = (self.start[b, None] + p).masked_fill(pad, 0)
-        data = dict(clean=self.features[0][index].float(), pad=pad)
-        if hasattr(self, "y"):
-            data["y"] = self.y[b, :n, :n]
-        if view is not None:
-            data.update(
-                masked=self.features[view + 1][index].float(),
-                idx=self.ix[b, view, : round(0.2 * n)],
+        self.rows = rows_for(split)
+        meta = read(CACHE / (split + ".json"))
+        assert (
+            meta["split"] == digest(sorted(self.rows, key=lambda r: r["id"]))
+            and meta["base"] == BASE
+            and meta["heads"] == read(ROOT / "heads.json")
+        )
+        templates = np.load(RAW / (split + ".templates.npz"))
+        assert str(templates["split"]) == digest(self.rows) and str(
+            templates["library"]
+        ) == digest(rows_for("train"))
+        pairs = np.split(templates["pairs"], np.cumsum(templates["sizes"])[:-1])
+        self.data = []
+        start = 0
+        chosen = {int(k): v for k, v in meta["heads"].items()}
+        for group, file in zip(blocks(self.rows), meta["files"], strict=True):
+            data, att, views = torch.load(
+                CACHE / file, map_location="cpu", weights_only=True, mmap=True
             )
-        return data
+            assert (
+                digest(
+                    [BASE, chosen, [(r["id"], r["s"], p) for r, p in zip(group, views)]]
+                )
+                + ".pt"
+                == file
+            )
+            assert len(data) == (3 if split == "train" else 1)
+            d = batch_input(group, data, att, views, pairs[start : start + len(group)])
+            self.data.append((group, d))
+            start += len(group)
+        assert start == len(self.rows)
+
+    def order(self, seed, epoch):
+        return (
+            np.random.default_rng([seed, epoch, 314159])
+            .permutation(len(self.data))
+            .tolist()
+        )
+
+    def batch(self, k, view=None):
+        group, d = self.data[k]
+        b = {
+            key: v.cuda(non_blocking=True)
+            for key, v in d.items()
+            if key in ("clean", "code", "att", "template", "y")
+        }
+        if view is not None:
+            b.update(
+                masked=d[f"mask{view}"].cuda(non_blocking=True),
+                idx=d["idx"][:, view].cuda(non_blocking=True),
+            )
+        return group, b

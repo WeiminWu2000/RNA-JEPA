@@ -3,7 +3,12 @@
 import torch
 from torch import nn
 import torch.nn.functional as F
-from rna_jepa.revise import center
+
+
+def center(h, pad):
+    h = F.layer_norm(h, (h.size(-1),))
+    h = h.masked_fill(pad[..., None], 0)
+    return h - h.sum(1, keepdim=True) / (~pad).sum(1)[:, None, None]
 
 
 class SpatialNorm(nn.LayerNorm):
@@ -126,31 +131,3 @@ def predictor(d=2048):
     return nn.Sequential(
         nn.LayerNorm(128), nn.Linear(128, 256), nn.GELU(), nn.Linear(256, d)
     )
-
-
-def latent(model, head, b):
-    pad = b["code"].eq(0)
-    idx = b["idx"]
-    z = model.adapt(b["masked"], pad)
-    i = torch.arange(len(z), device=z.device)[:, None]
-    n = z.shape[1]
-    hidden = (torch.arange(n, device=z.device) == idx[:, :, None]).any(1)
-    score = model.aux_score(model.interactions(z)).squeeze(-1)
-    valid = (~hidden & ~pad)[:, None, :] & (model.sep[:n, :n].abs() >= 4)
-    prob = score[i, idx].masked_fill(~valid[i, idx], -1e4).softmax(-1)
-    prediction = head(z[i, idx] + prob @ z)
-    target = center(b["clean"].float().detach(), pad)[i, idx]
-    error = 1 - F.cosine_similarity(prediction.float(), target, -1)
-    # Predict a clean teacher relation distribution from masked states only.
-    # Use the same shared link score as the supervised pair map.
-    keep = valid[i, idx]
-    with torch.no_grad():
-        att = b["att"].permute(0, 2, 3, 1)
-        logits = (att[i, idx].float() - 254.4) / 15.9
-        reverse = (att.transpose(1, 2)[i, idx].float() - 254.4) / 15.9
-        mass = (logits.exp() + reverse.exp()).mean(-1) * keep
-        teacher = mass / mass.sum(-1, keepdim=True).clamp_min(1e-8)
-    log_prob = score[i, idx].float().masked_fill(~keep, -1e4).log_softmax(-1)
-    relation = F.kl_div(log_prob, teacher, reduction="none").sum(-1)
-    error = error + 0.25 * relation
-    return ((error * (idx >= 0)).sum(1) / (idx >= 0).sum(1)).mean(), prediction, target

@@ -11,6 +11,6 @@ jobs:
           persist-credentials: false
       - run: ./run verify
       - run: |
-          for path in run download.sh strong/run strong/*.sh; do
+          for path in run download.sh; do
             bash -n "$path"
           done

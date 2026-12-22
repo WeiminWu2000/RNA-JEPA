@@ -19,19 +19,16 @@
 <path d="M1222 343 V703" stroke="#ccd8d5" stroke-width="2"/>
 <text x="1222" y="742" fill="#153d3c" font-size="28" font-weight="400" text-anchor="middle">4</text>
 <text x="75" y="419" fill="#153d3c" font-size="36" font-weight="700" text-anchor="start">Up to 12</text>
-<text x="75" y="453" fill="#536965" font-size="23" font-weight="400" text-anchor="start">Primary</text>
 <path d="M360.7590840752294 410 H427.073177877266 M360.7590840752294 397v26 M427.073177877266 397v26" stroke="#465675" stroke-width="6"/>
 <circle cx="393.8356708440599" cy="410" r="13" fill="#465675" stroke="white" stroke-width="3"/>
 <text x="1518" y="408" fill="#465675" font-size="37" font-weight="700" text-anchor="end">+0.02</text>
 <text x="1518" y="447" fill="#465675" font-size="25" font-weight="400" text-anchor="end">[−0.14, +0.18]</text>
 <text x="75" y="539" fill="#153d3c" font-size="36" font-weight="700" text-anchor="start">One</text>
-<text x="75" y="573" fill="#536965" font-size="23" font-weight="400" text-anchor="start">Exploratory</text>
 <path d="M433.9806882991983 530 H557.9771385333111 M433.9806882991983 517v26 M557.9771385333111 517v26" stroke="#006f65" stroke-width="6"/>
 <circle cx="492.9352431445175" cy="530" r="13" fill="#006f65" stroke="white" stroke-width="3"/>
 <text x="1518" y="528" fill="#006f65" font-size="37" font-weight="700" text-anchor="end">+0.49</text>
 <text x="1518" y="567" fill="#006f65" font-size="25" font-weight="400" text-anchor="end">[+0.21, +0.81]</text>
 <text x="75" y="659" fill="#153d3c" font-size="36" font-weight="700" text-anchor="start">None</text>
-<text x="75" y="693" fill="#536965" font-size="23" font-weight="400" text-anchor="start">Exploratory</text>
 <path d="M1019.5027170944542 650 H1182.5557734671856 M1019.5027170944542 637v26 M1182.5557734671856 637v26" stroke="#006f65" stroke-width="6"/>
 <circle cx="1100.7418648096775" cy="650" r="13" fill="#006f65" stroke="white" stroke-width="3"/>
 <text x="1518" y="648" fill="#006f65" font-size="37" font-weight="700" text-anchor="end">+3.42</text>

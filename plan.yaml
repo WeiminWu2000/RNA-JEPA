@@ -1,0 +1,7 @@
+seeds: [42, 17, 73]
+epochs: 12
+aux: 0.12
+lr: 0.0004
+decay: 0.01
+warmup: 0.05
+micro_pixels: 480000

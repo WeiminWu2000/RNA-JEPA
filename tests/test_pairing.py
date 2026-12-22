@@ -1,29 +1,47 @@
 import torch
 import numpy as np
-from strong.network import Stem, predictor, latent, supervised
-from strong.benchmark import relaxed, official, GRID, scores
-from strong.train import flexible_curve, micro
-from rna_jepa.metrics import decode, metrics
+import pytest
+from rna_jepa.network import Stem, predictor, supervised
+from rna_jepa.metrics import GRID, curve, decode, metrics
+from rna_jepa.train import micro, choose
+from rna_jepa.data import masks, parse
+from rna_jepa.evaluate import transfer, score_pairs
 
 
-def test_published_scoring():
-    assert relaxed([[0, 9]], [[1, 9]]) == 1
-    assert relaxed([[0, 9]], [[1, 8]]) == 0
-    assert relaxed([], []) == 0
-    rng = np.random.default_rng(100)
-    p = rng.random((50, 50), dtype=np.float32)
-    p = (p + p.T) / 2
-    row = dict(s="AUCGN" * 10, p=[[1, 6], [2, 13], [4, 19], [20, 45]])
-    for t, f, g in zip(GRID, scores(p, row["p"]), flexible_curve(p, row)):
-        assert metrics([[i, j] for i, j, _ in decode(p, t)], row["p"])[0] == f
-        assert g == relaxed(official(p, row["s"], t), row["p"])
-    p = np.ones((10, 10), dtype=np.float32) * 0.5
-    assert not official(p, "AAAAAUUUUU", 0.5)
-    assert not official(p, "AAAAAAAAAA", 0.49)
-    assert len(official(p, "AAAAAUUUUU", 0.49)) == 5
+def test_base_pairs():
+    assert parse("([A{<)]a}>") == [[0, 5], [1, 6], [2, 7], [3, 8], [4, 9]]
+    for invalid in ["(", ")", "Xx]", "?", "a", "(]"]:
+        with pytest.raises(ValueError):
+            parse(invalid)
+    assert metrics([[0, 8]], [[1, 8]]) == 0
+    assert metrics([], []) == 1
+    assert metrics([[1, 7]], [[1, 7], [2, 6]]) == 2 / 3
 
 
-def test_strong_paths():
+def test_masking():
+    for n in range(40, 500):
+        a, b = masks("example", n)
+        assert a != b and len(set(a)) == len(set(b)) == round(0.2 * n)
+        assert [a, b] == masks("example", n)
+
+
+def test_exact_grid():
+    p = np.random.default_rng(42).random((30, 30), dtype=np.float32)
+    gold = [[0, 18], [2, 8]]
+    for t, x in zip(GRID, curve(p, gold), strict=True):
+        pairs = [(i, j) for i, j, _ in decode(p, t)]
+        assert metrics(pairs, gold) == x
+        assert len({v for pair in pairs for v in pair}) == 2 * len(pairs)
+    assert choose([dict(epoch=k, exact=[0.5] * len(GRID)) for k in [1, 2]]) == (
+        0.5,
+        -1,
+        0.9,
+    )
+    with pytest.raises(AssertionError):
+        score_pairs([dict(id="a", s="A" * 10, p=gold)], {"a": [[1, 7], [1, 8]]})
+
+
+def test_pair_model():
     torch.manual_seed(73)
     model = Stem(16, 16).eval()
     b = dict(
@@ -37,23 +55,6 @@ def test_strong_paths():
     )
     b["code"][0, 17:] = 0
     b["y"][:, 2, 11] = True
-    head = predictor(16)
-    loss, pred, t = latent(model, head, b)
-    loss.backward()
-    assert (
-        b["clean"].grad is None
-        and not t.requires_grad
-        and model.aux_score.weight.grad.norm() > 0
-        and model.project[1].weight.grad.norm() > 0
-    )
-    other = dict(
-        b,
-        clean=b["clean"].flip(1),
-        template=torch.ones_like(b["template"]),
-        y=~b["y"],
-        att=torch.zeros_like(b["att"]),
-    )
-    torch.testing.assert_close(pred, latent(model, head, other)[1])
     logits = model(b)
     torch.testing.assert_close(logits, logits.transpose(1, 2))
     torch.testing.assert_close(
@@ -72,7 +73,7 @@ def test_strong_paths():
 
 
 def test_context_prediction():
-    from strong.contextual import objective
+    from rna_jepa.contextual import objective
 
     torch.manual_seed(123)
     net, head = Stem(16, 16).eval(), predictor(16).eval()
@@ -108,11 +109,8 @@ def test_context_prediction():
 
 
 def test_best_template_transfer():
-    from strong.baselines import transfer
-
-    # A lower-ranked template contributes the third pair only.
-    pairs = [[0, 7, 0.9, 0.2, 0.7, 1], [1, 6, 0.9, 0.1, 1, 1], [2, 8, 0.7, 0.1, 1, 0]]
-    exact, flexible = transfer(pairs, "AAAAAAAUU")
-    assert exact == [(0, 7), (1, 6)]
-    assert flexible == [(0, 7)]
-    assert transfer([], "ACGU") == ([], [])
+    tm = torch.zeros(10, 10, 4, dtype=torch.uint8)
+    tm[0, 9] = tm[9, 0] = 255
+    tm[1, 8, :3] = 255
+    assert transfer(tm) == [[0, 9]]
+    assert transfer(torch.zeros_like(tm)) == []

@@ -1,6 +1,6 @@
 import numpy as np
 
-GRID = [i / 100 for i in range(10, 91, 5)]
+GRID = [i / 100 for i in list(range(1, 10)) + list(range(10, 91, 5))]
 
 
 def decode(prob, threshold):
@@ -21,11 +21,7 @@ def decode(prob, threshold):
 def metrics(pred, ref):
     pred, ref = set(map(tuple, pred)), set(map(tuple, ref))
     tp = len(pred & ref)
-    return (
-        2 * tp / (len(pred) + len(ref)) if pred or ref else 1.0,
-        tp / len(pred) if pred else 0.0,
-        tp / len(ref) if ref else 0.0,
-    )
+    return 2 * tp / (len(pred) + len(ref)) if pred or ref else 1.0
 
 
 def curve(prob, ref):

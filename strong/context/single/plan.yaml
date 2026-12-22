@@ -1,4 +1,0 @@
-question: With one available alignment template per query, do the same models retain both high accuracy and a benefit from masked prediction?
-scope: Exploratory secondary analysis after the full and zero-template outcomes. All runs and results remain visible. No retraining or model selection.
-retrieval: Recompute the original 32 candidates on full TR0 using sequence alone. Transfer only the single highest-identity alignment, excluding identical training sequences. Preserve the original feature scales and count divisor of 12.
-primary: Exact TS0 F1 averaged over all molecules and paired seeds. Recalibrate each threshold using VL0 only on the original grid. Report both fixed and recalibrated results. Evaluate proximity using the original margins. Report all signs and intervals.

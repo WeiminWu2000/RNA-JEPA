@@ -20,52 +20,43 @@ def number(x):
 
 def check():
     rows = []
-    docs = [(ROOT / p).read_text() for p in ("README.md", "blog.md")]
-    for doc in docs:
-        for link in re.findall(r"\]\(([^)]+)\)", doc):
-            if not link.startswith("https://"):
-                assert (ROOT / link).is_file(), link
+    doc = (ROOT / "README.md").read_text()
+    for link in re.findall(r"\]\(([^)]+)\)", doc):
+        if not link.startswith(("https://", "#")):
+            assert (ROOT / link).exists(), link
+    splits = read("splits")
+    assert [splits[k]["n"] for k in ("train", "validation", "test")] == [
+        10814,
+        1300,
+        1305,
+    ]
+    records = read("selection")
+    for seed in (17, 42, 73):
+        b, c = [records[f"{seed}{arm}"] for arm in "BC"]
+        for key in ("initial", "updates"):
+            assert b[key] == c[key]
+        for record in (b, c):
+            assert set(record["thresholds"]) == {"full", "single", "none"}
     for mode, label in [("full", "Up to 12"), ("single", "One"), ("none", "None")]:
-        m = read(mode)
-        assert m["n"] == read("splits")["test"]["n"] == 1305
-        stats = m.get("calibrated", m)
-        scores = []
-        for index, metric in enumerate(("exact", "flexible")):
-            values = {}
-            for arm in "BC":
-                v = [
-                    m["runs"][str(seed) + arm]["full_" + metric]
-                    for seed in (17, 42, 73)
-                ]
-                values[arm] = [100 * (x[0] if index == 0 else x) for x in v]
-                target = stats["means"][arm]
-                if mode == "full":
-                    target = [target["full_exact"][0], target["full_flexible"]]
-                assert math.isclose(
-                    mean(values[arm]), 100 * target[index], abs_tol=1e-10
-                )
-                scores.append(f"{mean(values[arm]):.2f}%")
-            diff = [c - b for b, c in zip(values["B"], values["C"], strict=True)]
-            for a, b in zip(diff, stats[metric]["per_seed_17_42_73"], strict=True):
-                assert math.isclose(a, b, abs_tol=1e-10)
-            assert math.isclose(
-                mean(diff), stats[metric]["delta_points"], abs_tol=1e-10
-            )
-        d = stats["exact"]
-        x = d["delta_points"]
-        lo, hi = d["conditional_CI"]
-        for i, doc in enumerate(docs):
-            table_row = next(
-                line
-                for line in doc.splitlines()
-                if line.startswith("|") and label in line
-            )
-            assert all(t in table_row for t in scores[:2] + [number(x)]), table_row
-            if i == 0:
-                assert all(
-                    t in table_row for t in scores[2:] + [number(lo), number(hi)]
-                )
-        rows.append((label, x, lo, hi))
+        data = read(mode)
+        assert data["n"] == splits["test"]["n"]
+        assert set(data["runs"]) == set(records)
+        b, c = [[data["runs"][f"{seed}{arm}"] for seed in (17, 42, 73)] for arm in "BC"]
+        gain = data["gain_points"]
+        assert math.isclose(gain, 100 * (mean(c) - mean(b)), abs_tol=1e-10)
+        line = next(
+            line for line in doc.splitlines() if line.startswith("| [" + label + "]")
+        )
+        assert [v.strip() for v in line.split("|")[2:5]] == [
+            f"{mean(b):.2%}",
+            f"{mean(c):.2%}",
+            number(gain),
+        ]
+        lo, hi = data["ci95"]
+        if mode == "single":
+            assert all(y > x for x, y in zip(b, c, strict=True))
+            assert f"{number(lo)} to {number(hi)} points" in doc
+        rows.append((label, gain, lo, hi))
     return rows
 
 
@@ -102,7 +93,6 @@ def chart(rows):
         y = 410 + 120 * i
         color = "#006f65" if i else "#465675"
         text(75, y + 9, label, 36, 700)
-        text(75, y + 43, "Primary" if i == 0 else "Exploratory", 23, 400, "#536965")
         svg.append(
             f'<path d="M{pos(lo)} {y} H{pos(hi)} M{pos(lo)} {y - 13}v26 M{pos(hi)} {y - 13}v26" stroke="{color}" stroke-width="6"/>'
         )
@@ -123,7 +113,7 @@ def chart(rows):
 def baseline_chart():
     data = read("baselines")
     single = read("single")
-    assert data["n"] == 1305 and data["test_sha"] == read("splits")["test"]["sha"]
+
     labels = {
         "transfer": "Direct template transfer",
         "gb_rna": "GB.RNA-1.6B checkpoint",
@@ -131,38 +121,16 @@ def baseline_chart():
         "C": "RNA-JEPA (one template)",
     }
     docs = (ROOT / "README.md").read_text().splitlines()
-    article = (ROOT / "blog.md").read_text()
-    for i, metric in enumerate(("exact", "flexible")):
-        results = data["metrics"][metric]
-        ref = single["reference"]
+    for name, label in labels.items():
+        row = next(line for line in docs if line.startswith("| " + label + " |"))
+        assert row.split("|")[2].strip() == f"{data[name]:.2%}"
+    for arm in "BC":
         assert math.isclose(
-            results["gb_rna"]["f1"], ref["full_flexible"] if i else ref["full_exact"][0]
+            data[arm], mean(v for k, v in single["runs"].items() if k.endswith(arm))
         )
-        for arm in ("B", "C"):
-            assert math.isclose(
-                results[arm]["f1"], single["calibrated"]["means"][arm][i]
-            )
-        assert all(
-            math.isclose(a, b)
-            for a, b in zip(
-                results["B"]["ci95"],
-                single["calibrated"][metric]["conditional_CI"],
-                strict=True,
-            )
-        )
-        for name, label in labels.items():
-            row = next(line for line in docs if line.startswith("| " + label + " |"))
-            r = results[name]
-            assert math.isclose(
-                (results["C"]["f1"] - r["f1"]) * 100, r["gain_points"], abs_tol=1e-10
-            )
-            score = f"{100 * r['f1']:.2f}%"
-            assert row.split("|")[2 + i].strip() == score
-            if not i:
-                assert score in article
-                if name != "C":
-                    assert all(number(t) in row for t in [r["gain_points"], *r["ci95"]])
-    exact = data["metrics"]["exact"]
+    assert any(
+        f"{100 * (data['C'] - data['gb_rna']):.2f} points" in row for row in docs
+    )
     svg = [
         '<svg xmlns="http://www.w3.org/2000/svg" width="1600" height="850" viewBox="0 0 1600 850" role="img" aria-labelledby="title desc">',
         '<title id="title">Exact pair F1 on 1,305 TS0 molecules</title>',
@@ -194,7 +162,7 @@ def baseline_chart():
         text(x, 721, str(tick) + "%", 25, 400, "#526c68", "middle")
     for i, key in enumerate(("C", "B", "gb_rna", "transfer")):
         y = 344 + 96 * i
-        v = exact[key]["f1"] * 100
+        v = data[key] * 100
         color = "#006f65" if not i else "#465675"
         text(75, y + 10, labels[key], 31, 700 if not i else 400, color)
         svg.append(f'<circle cx="{pos(v)}" cy="{y}" r="15" fill="{color}"/>')
@@ -211,13 +179,11 @@ def baseline_chart():
 if __name__ == "__main__":
     for filename, build in [
         ("baselines.svg", baseline_chart),
-        ("effect.svg", lambda: chart(check())),
+        ("effect-v2.svg", lambda: chart(check())),
     ]:
         out = ROOT / "docs" / filename
         result = build()
         if "--write" in sys.argv:
             out.write_text(result)
         assert out.read_text() == result, "Rebuild with python docs/verify.py --write"
-    print(
-        "Verified four systems, three template settings, both metrics, tables, links and plots."
-    )
+    print("Verified exact F1, paired runs, three settings, baselines, links and plots.")

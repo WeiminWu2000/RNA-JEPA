@@ -1,14 +1,20 @@
-#!/bin/bash
-set -eu
-mkdir -p raw
+#!/usr/bin/env bash
+set -euo pipefail
+cd "$(dirname "$0")"
+mkdir -p runs/raw
+cd runs/raw
+base=https://huggingface.co/genbio-ai
 fetch() {
-  if [ ! -s raw/"$1" ]; then
-    curl -fLsS --retry 3 "$2" -o raw/"$1".part
-    mv raw/"$1".part raw/"$1"
+  if [[ ! -s "$2" ]]; then
+    curl -fsSL --retry 4 -C - "$1" -o "$2.part"
+    mv "$2.part" "$2"
   fi
 }
-for name in train.parquet validation.parquet test.parquet README.md; do
- fetch "$name" "https://huggingface.co/datasets/multimolecule/bprna-spot-0/resolve/bc442aa870183cb0bf059f3f1f83ae22fca5c032/$name"
+fetch https://huggingface.co/datasets/genbio-ai/rna-secondary-structure-prediction/resolve/4aaf6b325b2132cf73efd2ae0bff499113d18be4/rna_ss_data.zip rna_ss_data.zip
+fetch https://raw.githubusercontent.com/genbio-ai/ModelGenerator/bda6f2da297ba886e3662b49eea9928feacbfd98/modelgenerator/huggingface_models/rnabert/vocab.txt vocab.txt
+fetch "$base/GB.RNA-1.6B-bpRNA_secondary_structure_prediction/resolve/f46e725db6a4ac44fd8b33cc82b0cff1d06fe39b/model.ckpt" model.ckpt
+for i in 1 2; do
+  file="pytorch_model-0000$i-of-00002.safetensors"
+  fetch "$base/GB.RNA-1.6B/resolve/cea90e53284c2a8b77c66528303d04a784b9c67b/$file" "$file"
 done
-fetch RNA-FM_pretrained.pth https://huggingface.co/cuhkaih/rnafm/resolve/91d4a46d28d8054a7b429955e8fc0c253ba0afd6/RNA-FM_pretrained.pth
-echo '5b5d7d87b37c291ef42c140ef9edf7aea29f255fa2a4fd435f776c52e93d5e99  raw/RNA-FM_pretrained.pth' | sha256sum -c
+sha256sum -c ../../source.sha256

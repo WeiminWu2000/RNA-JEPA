@@ -1,17 +1,12 @@
 """Masked context prediction through the same stem detector used at inference."""
 
-import sys
 import torch
 import torch.nn.functional as F
-import yaml
-from .benchmark import ROOT, read, save
+from .benchmark import read
 from .features import CACHE
 from .store import Dataset
-from .train import config, fit, setup
-from rna_jepa.revise import center
-from rna_jepa.data import sha
 
-OUT = ROOT / "context"
+from .network import center
 
 
 class Views(Dataset):
@@ -66,54 +61,3 @@ def objective(model, head, b, clean_scores):
     cos = 1 - F.cosine_similarity(pred.float(), clean[i, idx], -1)
     site_loss = (cos * (idx >= 0)).sum(1) / (idx >= 0).sum(1)
     return (context_loss + 0.25 * site_loss).mean(), pred, context, target
-
-
-def register():
-    c = config()
-    plan = yaml.safe_load((OUT / "plan.yaml").read_text())
-    c.update(aux=plan["aux"], loss=plan["loss"], development=plan["selection"])
-    files = [
-        ROOT / k
-        for k in (
-            "protocol.json",
-            "contextual.py",
-            "context_maps.py",
-            "train.py",
-            "context_score.py",
-        )
-    ]
-    files.extend(ROOT / f"{s}B.json" for s in c["seeds"])
-    record = dict(plan=plan, configuration=c, hashes={f.name: sha(f) for f in files})
-    lock = OUT / "protocol.json"
-    if not lock.exists():
-        save(lock, record)
-    assert read(lock) == record
-    return c
-
-
-def run(pilot):
-    setup()
-    c = register()
-    train, val = Views(), Dataset("validation")
-    for seed in c["seeds"]:
-        control = read(ROOT / f"{seed}B.json")
-        assert sha(ROOT / f"{seed}B.pt") == control["weights"]
-        state = fit(c, train, val, seed, "C", output=OUT, objective=objective)
-        for key in ("updates", "initial"):
-            assert control[key] == state[key]
-        assert [e["order"] for e in read(ROOT / f"{seed}B.epochs.json")] == [
-            e["order"] for e in read(OUT / f"{seed}C.epochs.json")
-        ]
-        print(
-            seed,
-            state,
-            "paired validation delta",
-            state["validation"] - control["validation"],
-            flush=True,
-        )
-        if pilot:
-            break
-
-
-if __name__ == "__main__":
-    run("pilot" in sys.argv)

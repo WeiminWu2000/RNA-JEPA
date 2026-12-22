@@ -1,249 +1,250 @@
-import math
+"""Paired training with a resumable, validation-only selection path."""
+
 import time
+import math
 import hashlib
 from pathlib import Path
-import yaml
 import numpy as np
+import yaml
 import torch
-import torch.nn.functional as F
-from .data import read, save, digest, sha
-from .store import Store
-from .model import Pair, predictor, auxiliary, task, infer
-from .metrics import curve, GRID
+from .benchmark import ROOT, RAW, read, save
+from .metrics import GRID, curve as scores
+from .contextual import Views, objective
+from .network import Stem, predictor, supervised
+from .store import Dataset
+from rna_jepa.data import sha, digest
+
+
+def strength(epoch):
+    return min(epoch / 3, 1) * (
+        0.5 + 0.5 * math.cos(math.pi * min(1, max(0, (epoch - 3) / 7)))
+    )
+
+
+def setup():
+    torch.backends.mha.set_fastpath_enabled(False)
+    torch.backends.cuda.matmul.allow_tf32 = True
+    torch.set_num_threads(2)
 
 
 def sync():
     torch.cuda.synchronize()
-    return time.perf_counter()
+    return time.monotonic()
 
 
-def initial(seed, d):
+def config():
+    c = yaml.safe_load(Path("plan.yaml").read_text())
+    files = [
+        *Path("rna_jepa").glob("*.py"),
+        Path("plan.yaml"),
+        ROOT / "heads.json",
+        ROOT / "splits.json",
+        Path("source.sha256"),
+    ]
+    hashes = {str(f): sha(f) for f in files}
+    lock = ROOT / "protocol.json"
+    if not lock.exists():
+        save(
+            lock,
+            dict(
+                utc=time.strftime("%FT%TZ", time.gmtime()),
+                plan=c,
+                hashes=hashes,
+                grid=GRID,
+                splits=read(ROOT / "splits.json"),
+            ),
+        )
+    reg = read(lock)
+    assert reg["hashes"] == hashes and reg["plan"] == c and reg["grid"] == GRID
+    return c
+
+
+def make(seed, arm):
     torch.manual_seed(seed)
-    model = Pair(d)
+    model = Stem()
     h = hashlib.sha256()
     for p in model.parameters():
         h.update(p.detach().numpy().tobytes())
-    return model, h.hexdigest()
+    signature = h.hexdigest()
+    torch.manual_seed(seed + 5000)
+    head = predictor().cuda() if arm == "C" else None
+    return model.cuda().to(memory_format=torch.channels_last), head, signature
 
 
-def initialize(seed, d, arm):
-    model, signature = initial(seed, d)
-    torch.manual_seed(seed + 10000)
-    head = predictor(d).cuda() if arm == "C" else None
-    return model.cuda(), head, signature
-
-
-def optimize(model, head, config):
-    params = list(model.parameters()) + (
-        [] if head is None else list(head.parameters())
-    )
-    return torch.optim.AdamW(
-        params, lr=config["lr"], weight_decay=config["weight_decay"], fused=True
-    ), params
-
-
-def update(model, head, opt, params, b, weight, config, seed):
-    opt.zero_grad(set_to_none=True)
-    torch.cuda.manual_seed(seed)
-    loss = task(model, b["clean"], b["pad"], b["y"], weight)
-    if head is not None:
-        torch.cuda.manual_seed(seed + 10000000)
-        loss = (
-            loss
-            + config["auxiliary_weight"]
-            * auxiliary(model, head, b["clean"], b["masked"], b["pad"], b["idx"])[0]
-        )
-    loss.backward()
-    torch.nn.utils.clip_grad_norm_(params, config["clip"])
-    opt.step()
-    return loss.detach()
+def micro(b, pixels):
+    n = b["code"].size(1)
+    count = len(b["code"])
+    size = max(1, pixels // (n * n))
+    for i in range(0, count, size):
+        yield {k: v[i : i + size] for k, v in b.items()}
 
 
 @torch.no_grad()
-def predictions(model, store):
+def predict(model, ds, c):
     model.eval()
-    for ids in store.order():
-        prob = infer(model, store.batch(ids)).cpu().numpy()
-        for i, p in zip(ids, prob):
-            n = store.length[i]
-            yield store.rows[i], p[:n, :n]
+    probs = []
+    for k in range(len(ds.data)):
+        group, b = ds.batch(k)
+        p = []
+        for chunk in micro(b, c["micro_pixels"] * 2):
+            with torch.autocast("cuda", dtype=torch.bfloat16):
+                p.append(model(chunk).float().sigmoid())
+        p = torch.cat(p).cpu().numpy()
+        for r, y in zip(group, p, strict=True):
+            n = len(r["s"])
+            probs.append(y[:n, :n].copy())
+    return probs
 
 
-def validate(model, val):
-    return np.mean([curve(p, r["p"]) for r, p in predictions(model, val)], axis=0)
-
-
-def monitor(model, head):
-    clean, masked, pad, idx = torch.load(
-        "cache/probe.pt", map_location="cuda", weights_only=True
-    )
-    with torch.no_grad():
-        _, p, t = auxiliary(model.eval(), head, clean.float(), masked.float(), pad, idx)
-        p, t = p[idx >= 0], t[idx >= 0]
-        shuffled = torch.randperm(len(t), generator=torch.Generator().manual_seed(722))
-        return dict(
-            cosine=F.cosine_similarity(p, t).mean().item(),
-            shuffled=F.cosine_similarity(p, t[shuffled]).mean().item(),
-            variance=p.var(0).mean().item(),
-            target_variance=t.var(0).mean().item(),
-        )
-
-
-def register(train, val, config, weight):
-    model, head, _ = initialize(42, train.dim, "C")
-    opt, params = optimize(model, head, config)
-    b = train.batch(train.order()[-2], 0)
-    j = auxiliary(model, head, b["clean"], b["masked"], b["pad"], b["idx"])[0]
-    j.backward()
-    norm = sum(p.grad.norm().item() for p in model.project.parameters())
-    assert (
-        norm > 0
-        and not b["clean"].requires_grad
-        and not read("results/probe.json")["teacher_grads"]
-    )
-    durations = []
-    for step, ids in enumerate(train.order(42)[:21]):
-        start = sync()
-        update(model, head, opt, params, train.batch(ids, 0), weight, config, step)
-        durations.append(sync() - start)
-    start = sync()
-    validate(model, val)
-    seconds = sync() - start
-    projection = (seconds + np.mean(durations[1:]) * len(train.order())) * 72
-    print("Projected hours", projection / 3600, flush=True)
-    assert projection < 18 * 3600
-    config.update(
-        manifest=read("manifest.json"),
-        probe=read("results/probe.json"),
-        grid=GRID,
-        cache_seconds=read("cache/index.json")["seconds"],
-        positive_weight=weight.item(),
-        gradient_norm=norm,
-        validation_seconds=seconds,
-        mean_C_step_seconds=float(np.mean(durations[1:])),
-        projected_hours=float(projection / 3600),
-        registered_utc=time.strftime("%FT%TZ", time.gmtime()),
-        code={
-            p.name: sha(p)
-            for p in Path("rna_jepa").glob("*.py")
-            if p.name
-            in [
-                "train.py",
-                "data.py",
-                "model.py",
-                "metrics.py",
-                "cache.py",
-                "diagnostic.py",
-                "store.py",
-                "evaluate.py",
-            ]
-        },
-    )
-    with open("protocol.yaml", "x") as f:
-        yaml.safe_dump(config, f, sort_keys=False)
-
-
-def best(curves):
+def choose(history):
     return max(
-        (score, -epoch, t)
-        for epoch, scores in enumerate(curves, 1)
-        for t, score in zip(GRID, scores, strict=True)
+        (value, -e["epoch"], t)
+        for e in history
+        for value, t in zip(e["exact"], GRID, strict=True)
     )
 
 
-def run(train, val, c, weight, seed, arm):
-    name = f"results/{seed}{arm}"
-    if Path(name + ".json").exists():
-        assert read(name + ".json")["protocol"] == sha("protocol.yaml")
-        return
-    model, head, signature = initialize(seed, train.dim, arm)
-    opt, params = optimize(model, head, c)
-    total = len(train.order()) * c["epochs"]
+def fit(
+    c,
+    train,
+    val,
+    seed,
+    arm,
+):
+    name = ROOT / f"{seed}{arm}"
+    if name.with_suffix(".json").exists():
+        result = read(name.with_suffix(".json"))
+        assert result["protocol"] == sha(ROOT / "protocol.json") and result[
+            "weights"
+        ] == sha(name.with_suffix(".pt"))
+        return result
+    model, head, initial = make(seed, arm)
+    params = list(model.parameters()) + (
+        [] if head is None else list(head.parameters())
+    )
+    opt = torch.optim.AdamW(params, lr=c["lr"], weight_decay=c["decay"], fused=True)
+    total = len(train.data) * c["epochs"]
     warm = math.ceil(total * c["warmup"])
-    log = []
-    step = 0
-    for epoch in range(c["epochs"]):
+    history = []
+    resume = RAW / (ROOT.name + "-" + name.name + ".resume.pt")
+    if resume.exists():
+        checkpoint = torch.load(resume, weights_only=True, map_location="cpu")
+        assert checkpoint["protocol"] == sha(ROOT / "protocol.json")
+        model.load_state_dict(checkpoint["model"])
+        opt.load_state_dict(checkpoint["opt"])
+        if head is not None:
+            head.load_state_dict(checkpoint["head"])
+        history = checkpoint["history"]
+    for epoch in range(len(history), c["epochs"]):
         model.train()
         order = train.order(seed, epoch)
         start = sync()
-        losses = []
-        for ids in order:
-            step += 1
+        log = []
+        for j, k in enumerate(order):
+            step = epoch * len(order) + j + 1
             scale = (
                 step / warm
                 if step <= warm
                 else 0.5 * (1 + math.cos(math.pi * (step - warm) / (total - warm)))
             )
-            opt.param_groups[0]["lr"] = scale * c["lr"]
-            b = train.batch(ids, epoch % 2 if head is not None else None)
-            losses.append(
-                update(model, head, opt, params, b, weight, c, seed * 100000 + step)
-            )
+            opt.param_groups[0]["lr"] = c["lr"] * scale
+            coef = c["aux"] * strength(step / len(order)) if head is not None else 0.0
+            opt.zero_grad(set_to_none=True)
+            group, batch = train.batch(k, epoch % 2 if coef else None)
+            for chunk, b in enumerate(micro(batch, c["micro_pixels"])):
+                stream = seed * 1000000 + step * 32 + chunk
+                torch.cuda.manual_seed(stream)
+                with torch.autocast("cuda", dtype=torch.bfloat16):
+                    p = model(b)
+                    ce = supervised(p, b)
+                    aux = p.new_zeros(())
+                    if coef:
+                        torch.cuda.manual_seed(stream + 100000000)
+                        aux = objective(model, head, b, p.detach())[0]
+                    loss = (ce + coef * aux) * (len(b["clean"]) / len(group))
+                loss.backward()
+                log.append(torch.stack([ce.detach(), aux.detach()]))
+            torch.nn.utils.clip_grad_norm_(params, 1.0)
+            opt.step()
+            if j % 100 == 0:
+                print(name, epoch + 1, j, round(sync() - start, 1), flush=True)
         elapsed = sync() - start
         start = sync()
-        scores = validate(model, val).tolist()
-        entry = dict(
-            epoch=epoch + 1,
-            order=digest(order),
-            train_seconds=elapsed,
-            validation_seconds=sync() - start,
-            loss=torch.stack(losses).mean().item(),
-            curve=scores,
+        probs = predict(model, val, c)
+        curve = np.mean(
+            [scores(p, r["p"]) for r, p in zip(val.rows, probs, strict=True)], axis=0
+        ).tolist()
+        ce, jepa = torch.stack(log).mean(0).tolist()
+        assert np.isfinite([ce, jepa]).all()
+        history.append(
+            dict(
+                epoch=epoch + 1,
+                order=digest(order),
+                exact=curve,
+                train_seconds=elapsed,
+                task=ce,
+                aux=jepa,
+            )
         )
-        assert math.isfinite(entry["loss"])
-        if head is not None:
-            entry["diagnostics"] = monitor(model, head)
-        log.append(entry)
-        score, neg, t = best([e["curve"] for e in log])
+        value, neg, t = choose(history)
         if -neg == epoch + 1:
-            torch.save(model.state_dict(), name + ".tmp")
-            Path(name + ".tmp").replace(name + ".pt")
+            torch.save(model.state_dict(), name.with_suffix(".tmp"))
+            name.with_suffix(".tmp").replace(name.with_suffix(".pt"))
+        history[-1]["validation_seconds"] = sync() - start
         print(
             name,
+            "epoch",
             epoch + 1,
-            round(max(scores), 5),
+            "validation",
+            round(max(curve), 6),
+            "best",
+            round(value, 6),
+            "train",
             round(elapsed, 2),
-            entry.get("diagnostics", ""),
+            "loss",
+            ce,
+            jepa,
             flush=True,
         )
-        save(name + ".epochs.json", log)
-    save(
-        name + ".json",
-        dict(
-            seed=seed,
-            arm=arm,
-            initial=signature,
-            trainable=sum(p.numel() for p in params),
-            frozen=c["probe"]["frozen"],
-            updates=step,
-            epoch=-neg,
-            threshold=t,
-            validation=score,
-            train_seconds=sum(e["train_seconds"] for e in log),
-            weights=sha(name + ".pt"),
-            protocol=sha("protocol.yaml"),
-            peak_bytes=torch.cuda.max_memory_allocated(),
-        ),
+        save(name.with_suffix(".epochs.json"), history)
+        torch.save(
+            dict(
+                model=model.state_dict(),
+                opt=opt.state_dict(),
+                head=head.state_dict() if head else None,
+                history=history,
+                protocol=sha(ROOT / "protocol.json"),
+            ),
+            resume.with_suffix(".tmp"),
+        )
+        resume.with_suffix(".tmp").replace(resume)
+    value, neg, t = choose(history)
+    state = dict(
+        seed=seed,
+        arm=arm,
+        initial=initial,
+        validation=value,
+        epoch=-neg,
+        threshold=t,
+        weights=sha(name.with_suffix(".pt")),
+        protocol=sha(ROOT / "protocol.json"),
+        train_seconds=sum(e["train_seconds"] for e in history),
+        updates=total,
+        trainable=sum(p.numel() for p in params),
     )
+    save(name.with_suffix(".json"), state)
+    resume.unlink(missing_ok=True)
+    return state
 
 
 def main():
-    c = yaml.safe_load(Path("config.yaml").read_text())
-    train, val = Store("train"), Store("validation")
-    pos = sum(j - i >= 4 for r in train.rows for i, j in r["p"])
-    all_pairs = sum((n - 3) * (n - 4) // 2 for n in train.length)
-    weight = torch.tensor(
-        min(30.0, (all_pairs - pos) / max(1, pos)), device="cuda", dtype=torch.float32
-    )
-    if not Path("protocol.yaml").exists():
-        register(train, val, c, weight)
-    protocol = yaml.safe_load(Path("protocol.yaml").read_text())
-    assert all(protocol[k] == v for k, v in c.items())
-    assert protocol["manifest"] == read("manifest.json")
-    assert all(sha("rna_jepa/" + k) == v for k, v in protocol["code"].items())
+    setup()
+    c = config()
+    train, val = Views(), Dataset("validation")
+    print("batches", len(train.data), len(val.data), flush=True)
     for seed in c["seeds"]:
-        for arm in c["arms"]:
-            run(train, val, protocol, weight, seed, arm)
+        for arm in "BC":
+            print(fit(c, train, val, seed, arm), flush=True)
 
 
 if __name__ == "__main__":
